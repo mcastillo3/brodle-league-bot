@@ -713,20 +713,34 @@ async function announceLastWeek() {
 
   const channel = await client.channels.fetch(process.env.ANNOUNCE_CHANNEL_ID);
 
-  // Build the final-standings image in the same style as /week (all 7 days,
-  // updated season points). champs come back as canonical ids.
+  // Determine the winner(s) and RECORD the result FIRST, so the season (`seas`)
+  // row in the image below reflects the win we're announcing. (Recording after
+  // building the image left seas one week behind.)
+  const scores = await db.scoresForWeek(weekId);
+  if (!scores.length) {
+    await channel.send(`No Wordle scores recorded for the week of ${weekId}. Sad week. 😔`);
+    return;
+  }
+  const standings = computeStandings(scores, 7);
+  const champs = winners(standings).map((s) => s.userId); // canonical ids
+  await db.recordWeekResult(
+    weekId,
+    standings.map(({ dist, ...s }) => s),
+    champs,
+  );
+
+  // Now build the final-standings image — seas now includes this week's win.
   const built = await buildWeekImage(channel.guild, {
     refPuzzle: lastWeekPuzzle,
     finished: true,
     title: `🏁 Final Standings — week of ${weekId}`,
   });
-
   if (!built) {
     await channel.send(`No Wordle scores recorded for the week of ${weekId}. Sad week. 😔`);
     return;
   }
 
-  const { champs, labelFor } = built;
+  const { labelFor } = built;
   const crownLine = champs.length === 1
     ? `👑 **${labelFor(champs[0])}** is the Wordle champion for the week of ${weekId}! New week starts today — good luck! 🟩`
     : `👑 Co-champions for the week of ${weekId}: ${champs.map(labelFor).join(' & ')}! New week starts today — good luck! 🟩`;
@@ -736,15 +750,6 @@ async function announceLastWeek() {
     files: [new AttachmentBuilder(built.png, { name: `final-${weekId}.png` })],
   });
 
-  // Record the result (winners stored as canonical ids) so season/all-time
-  // tallies and the champion-theme permission update.
-  const scores = await db.scoresForWeek(weekId);
-  const standings = computeStandings(scores, 7);
-  await db.recordWeekResult(
-    weekId,
-    standings.map(({ dist, ...s }) => s),
-    champs, // canonical ids
-  );
   console.log(`Announced week ${weekId}.`);
 }
 
