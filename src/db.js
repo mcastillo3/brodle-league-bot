@@ -116,11 +116,11 @@ async function setTheme(theme) {
 }
 
 /** userId of the most recently announced week's winner (the reigning champion). */
-async function currentChampionId() {
+/** Canonical ids of the most recent week's winner(s). Co-champions all count. */
+async function currentChampionIds() {
   const snap = await db.collection('weeks').orderBy('weekId', 'desc').limit(1).get();
-  if (snap.empty) return null;
-  const ids = snap.docs[0].data().winnerIds || [];
-  return ids[0] || null; // if co-champions, the first listed holds theme rights
+  if (snap.empty) return [];
+  return snap.docs[0].data().winnerIds || [];
 }
 
 /** Season titles (seasons won per player). Null if never written. */
@@ -245,7 +245,7 @@ async function rekeyScores(fromId, toId) {
 module.exports = {
   saveScore, scoresForWeek, scoresForMonth, allScores,
   scoresForPlayer, recordWeekResult, weekAlreadyAnnounced, weeklyWinCounts,
-  weeklyWinCountsSince, getTheme, setTheme, currentChampionId,
+  weeklyWinCountsSince, getTheme, setTheme, currentChampionIds,
   getSeasonTitles, setSeasonTitles, clearLegacyCurrentSeason, recordSeasonResult,
   findWord, scoresForPuzzle, countGames, countAces, saveWord, latestWordPuzzle,
   getLinks, setLink, removeLink, rekeyScores,

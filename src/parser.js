@@ -15,6 +15,24 @@ const MS_PER_DAY = 86_400_000;
 
 const SHARE_REGEX = /wordle\s+([\d,]+)\s+([1-6xX])\/6(\*?)/i;
 
+/**
+ * Fold yellow squares into the score as a tiebreaker decimal.
+ * decimal = (yellows % 10) / 10, and every 10 yellows rolls into a whole point.
+ * e.g. 3 guesses + 4 yellows -> 3.4 ; 3 guesses + 11 yellows -> 4.1.
+ * Higher = worse (lower wins), so more yellows ranks a tied player lower.
+ */
+function applyYellows(base, yellows) {
+  const whole = Math.floor(yellows / 10);
+  const dec = (yellows % 10) / 10;
+  return Math.round((base + whole + dec) * 10) / 10; // 1-decimal precision
+}
+
+/** Count yellow squares 🟨 across the whole grid. */
+function countYellows(content) {
+  const m = content.match(/🟨/gu);
+  return m ? m.length : 0;
+}
+
 /** Parse a message. Returns null if it isn't a Wordle share. */
 function parseWordleShare(content) {
   const match = content.match(SHARE_REGEX);
@@ -24,9 +42,13 @@ function parseWordleShare(content) {
   if (!Number.isFinite(puzzle) || puzzle < 1 || puzzle > 20000) return null;
 
   const failed = match[2].toLowerCase() === 'x';
+  const base = failed ? FAIL_SCORE : parseInt(match[2], 10);
+  const yellows = countYellows(content);
   return {
     puzzle,
-    score: failed ? FAIL_SCORE : parseInt(match[2], 10),
+    score: applyYellows(base, yellows),
+    baseScore: base,   // whole guess count (or FAIL_SCORE), before yellows
+    yellows,
     failed,
     hardMode: match[3] === '*',
   };

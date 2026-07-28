@@ -24,7 +24,7 @@ const RULES = [
   '4) HAVE FUN       ✔️',
 ];
 const WEEK_TITLE = 'NEW NEW BRODLE ORDER';
-const WEEK_SUBTITLE = 'shall play 20 years w/ honor & harmonious';
+const WEEK_SUBTITLE = 'shall play 20 years w/ honor & harmony';
 
 // Seed for seasons won (a season = a calendar year). Used only until the first
 // automated rollover writes meta/seasonTitles to Firestore; after that the
@@ -125,6 +125,8 @@ client.on(Events.MessageCreate, async (message) => {
       username: message.member?.displayName || message.author.username,
       puzzle: parsed.puzzle,
       score: parsed.score,
+      baseScore: parsed.baseScore,
+      yellows: parsed.yellows,
       failed: parsed.failed,
       hardMode: parsed.hardMode,
       weekId: weekIdForPuzzle(parsed.puzzle),
@@ -244,19 +246,25 @@ async function buildWeekImage(guild, opts = {}) {
   // MISSED_SCORE (default 7) and counts as a day played. Today is excluded
   // until it's over — nobody is penalized for a day still in progress.
   const MISSED = parseInt(process.env.MISSED_SCORE || '7', 10);
-  const totals = {}, played = {};
+  // Two totals per player:
+  //   totals    — WHOLE numbers (guess counts), shown in pts/avg rows.
+  //   tieTotals — includes the yellow-square decimal, used ONLY to break ties.
+  const totals = {}, tieTotals = {}, played = {};
   for (const id of order) {
-    let total = 0, days = 0;
+    let whole = 0, tie = 0, days = 0;
     for (const pz of puzzles) {
       const s = byCell[`${pz}_${id}`];
       if (s) {                       // played it
-        total += s.score; days++;
+        whole += Math.floor(s.score);
+        tie += s.score;
+        days++;
       } else if (pz < nowPuzzle && MISSED > 0) {
-        total += MISSED; days++;     // completed day they skipped
+        whole += MISSED; tie += MISSED; days++;  // completed day they skipped
       }
       // else: today, not played yet — no penalty until the day is over
     }
-    totals[id] = total;
+    totals[id] = whole;
+    tieTotals[id] = Math.round(tie * 10) / 10;
     played[id] = days;
   }
 
@@ -292,12 +300,19 @@ async function buildWeekImage(guild, opts = {}) {
       if (order.some((id) => byCell[`${pz}_${id}`])) { cutoff = pz; break; }
     }
     const contenders = order.filter((id) => byCell[`${cutoff}_${id}`]);
-    const best = Math.min(...contenders.map((id) => totals[id]));
-    const leaders = contenders.filter((id) => totals[id] === best);
+    // Rank by whole total; if tied, the yellow-decimal (tieTotals) breaks it.
+    const bestWhole = Math.min(...contenders.map((id) => totals[id]));
+    const wholeTied = contenders.filter((id) => totals[id] === bestWhole);
+    let leaders = wholeTied;
+    if (wholeTied.length > 1) {
+      const bestTie = Math.min(...wholeTied.map((id) => tieTotals[id]));
+      leaders = wholeTied.filter((id) => tieTotals[id] === bestTie);
+    }
+    const bestDisp = bestWhole;
     const stale = cutoff !== nowPuzzle ? ' (thru yesterday)' : '';
     leader = leaders.length === 1
-      ? `👑 ${labelFor(leaders[0])} leads — ${best} pts, ${fmtAvg(leaders[0])} avg${stale}`
-      : `⚔️ Tied at the top — ${leaders.map(labelFor).join(', ')} with ${best} pts each${stale}`;
+      ? `👑 ${labelFor(leaders[0])} leads — ${bestDisp} pts, ${fmtAvg(leaders[0])} avg${stale}`
+      : `⚔️ Tied at the top — ${leaders.map(labelFor).join(', ')} with ${bestDisp} pts each${stale}`;
   }
 
   // champion theme (falls back to defaults if none set)
@@ -320,7 +335,7 @@ async function buildWeekImage(guild, opts = {}) {
       if (s) return s;
       // A completed day with no score is a miss: costs MISSED_SCORE and shows
       // as an X, same as failing to solve. Today stays blank until it's over.
-      if (pz < nowPuzzle && MISSED > 0) return { score: MISSED, failed: true, missed: true };
+      if (pz < nowPuzzle && MISSED > 0) return { score: MISSED, failed: true, missed: true, yellows: 0 };
       return null;
     },
     words,
@@ -570,14 +585,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
         `😀 **Champion emojis** (use with \`/champion icon\`):\n${list}`);
 
     } else if (interaction.commandName === 'champion') {
-      const championId = await db.currentChampionId();
-      // permission: only the reigning champion may set the theme
-      if (!championId) {
+      const championIds = await db.currentChampionIds();
+      // permission: any of the reigning (co-)champions may set the theme
+      if (!championIds.length) {
         await interaction.editReply(
           'No champion has been crowned yet — the theme unlocks after the first weekly announcement.');
         return;
       }
-      if (canonicalId(interaction.user.id) !== championId) {
+      const me = canonicalId(interaction.user.id);
+      if (!championIds.includes(me)) {
         await interaction.editReply(
           '🔒 Only the reigning weekly champion can change the theme. Win a week to earn it!');
         return;
@@ -593,7 +609,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
             `Unknown color: ${bad.join(', ')}. Run \`/colors\` to see valid names.`);
           return;
         }
-        await db.setTheme({ colorA: c1, colorB: c2, championId });
+        // Stamp the current champion so the icon sits over their column, not a
+        // previous champion's. Colors are overwritten fresh each time.
+        await db.setTheme({ colorA: c1, colorB: c2, championId: me });
         await interaction.editReply(
           `✅ Week table will now alternate **${c1}** and **${c2}**. Run \`/week\` to see it.`);
       } else if (sub === 'icon') {
@@ -603,7 +621,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
             `Unknown emoji: ${emoji}. Run \`/emojis\` to see valid names.`);
           return;
         }
-        await db.setTheme({ emoji, championId });
+        await db.setTheme({ emoji, championId: me });
         await interaction.editReply(
           `✅ ${themeLib.emojiChar(emoji)} will fly over your initials in \`/week\`.`);
       }
@@ -728,6 +746,16 @@ async function announceLastWeek() {
     standings.map(({ dist, ...s }) => s),
     champs,
   );
+
+  // New champion crowned — reset the theme to defaults so last week's icon and
+  // colors don't linger on the old champion's column. The new champion can then
+  // set their own via /champion. Icon defaults to the crown over champs[0].
+  await db.setTheme({
+    colorA: themeLib.DEFAULT_THEME.colorA,
+    colorB: themeLib.DEFAULT_THEME.colorB,
+    emoji: themeLib.DEFAULT_THEME.emoji,
+    championId: champs[0] || null,
+  });
 
   // Now build the final-standings image — seas now includes this week's win.
   const built = await buildWeekImage(channel.guild, {

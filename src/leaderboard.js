@@ -21,36 +21,45 @@ function computeStandings(scores, puzzleCount = null) {
   for (const s of scores) {
     const u = (byUser[s.userId] ||= {
       userId: s.userId, username: s.username,
-      played: 0, rawTotal: 0, fails: 0, dist: {},
+      played: 0, rawTotal: 0, tieTotal: 0, fails: 0, dist: {},
     });
     u.username = s.username; // keep freshest name
     u.played += 1;
-    u.rawTotal += s.score;
+    u.rawTotal += Math.floor(s.score);   // whole guess count, for display
+    u.tieTotal += s.score;               // includes yellow-decimal, for ties
     if (s.failed) u.fails += 1;
-    u.dist[s.score] = (u.dist[s.score] || 0) + 1;
+    const wholeScore = Math.floor(s.score);
+    u.dist[wholeScore] = (u.dist[wholeScore] || 0) + 1;
   }
 
   const standings = Object.values(byUser).map((u) => {
     const missed = puzzleCount != null ? Math.max(0, puzzleCount - u.played) : 0;
     const total = u.rawTotal + (MISSED_SCORE > 0 ? missed * MISSED_SCORE : 0);
+    const tieBreak = u.tieTotal + (MISSED_SCORE > 0 ? missed * MISSED_SCORE : 0);
     const average = u.played ? +(u.rawTotal / u.played).toFixed(3) : null;
-    return { ...u, missed, total, average };
+    return { ...u, missed, total, tieBreak, average };
   });
 
-  // Weekly with penalty: sort by penalized total. Otherwise: sort by average.
+  // Weekly with penalty: sort by penalized total, ties broken by the yellow
+  // decimal (tieBreak). Otherwise: sort by average, then decimal.
   const usePenalty = puzzleCount != null && MISSED_SCORE > 0;
   standings.sort((a, b) =>
-    usePenalty ? a.total - b.total || a.rawTotal - b.rawTotal
-               : a.average - b.average || b.played - a.played);
+    usePenalty ? a.total - b.total || a.tieBreak - b.tieBreak || a.rawTotal - b.rawTotal
+               : a.average - b.average || a.tieBreak - b.tieBreak || b.played - a.played);
   return standings;
 }
 
 function winners(standings) {
   if (!standings.length) return [];
   const usePenalty = standings[0].missed !== undefined && parseInt(process.env.MISSED_SCORE || '7', 10) > 0;
-  const bestKey = usePenalty ? 'total' : 'average';
-  const best = standings[0][bestKey];
-  return standings.filter((s) => s[bestKey] === best);
+  // A true co-champion tie requires matching on BOTH the display metric AND the
+  // yellow tiebreaker. If decimals differ, there's a single winner.
+  const primary = usePenalty ? 'total' : 'average';
+  const best = standings[0][primary];
+  const sameOnPrimary = standings.filter((s) => s[primary] === best);
+  if (sameOnPrimary.length <= 1) return sameOnPrimary;
+  const bestTie = Math.min(...sameOnPrimary.map((s) => s.tieBreak));
+  return sameOnPrimary.filter((s) => s.tieBreak === bestTie);
 }
 
 function standingsEmbed(title, standings, { showTotal = true, footer = '' } = {}) {

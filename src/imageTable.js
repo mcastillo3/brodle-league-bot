@@ -78,7 +78,7 @@ function renderWeekTable(opts) {
   // layout
   const rowH = 30, headerH = 40, pad = 20;
   const labelW = 66;
-  const colW = Math.max(52, Math.min(84, Math.floor((360 - labelW) / players.length)));
+  const colW = Math.max(58, Math.min(90, Math.floor((380 - labelW) / players.length)));
   const width = Math.max(380, labelW + pad * 2 + colW * players.length + wordColW);
   const titleBlock = 84;              // taller header for the two long text lines
   const gridTop = titleBlock + headerH;
@@ -148,13 +148,17 @@ function renderWeekTable(opts) {
     ctx.font = monoR;
     ctx.fillText(String(pz), pad, y + 20);
 
-    // scores as plain text on the colored row
+    // scores as plain text on the colored row. The daily cell shows the whole
+    // guess count (or X); the yellow-decimal is tracked in the total for
+    // tiebreaking only, not shown per-day.
     players.forEach((p, i) => {
       const c = cell(pz, p.id);
       ctx.fillStyle = '#2C2C2A';
       ctx.font = mono;
       ctx.textAlign = 'center';
-      ctx.fillText(!c ? '·' : (c.failed ? 'X' : String(c.score)), colX(i), y + 20);
+      let text = '·';
+      if (c) text = c.failed ? 'X' : String(Math.floor(c.score));
+      ctx.fillText(text, colX(i), y + 20);
     });
 
     // word of the day at the far right (blank for today/unknown)
