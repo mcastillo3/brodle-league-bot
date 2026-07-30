@@ -24,7 +24,7 @@ const RULES = [
   '4) HAVE FUN       ✔️',
 ];
 const WEEK_TITLE = 'NEW NEW BRODLE ORDER';
-const WEEK_SUBTITLE = 'shall play 20 years w/ honor & harmony';
+const WEEK_SUBTITLE = 'shall play 20 years w/ honor & harmonious';
 
 // Seed for seasons won (a season = a calendar year). Used only until the first
 // automated rollover writes meta/seasonTitles to Firestore; after that the
@@ -127,6 +127,7 @@ client.on(Events.MessageCreate, async (message) => {
       score: parsed.score,
       baseScore: parsed.baseScore,
       yellows: parsed.yellows,
+      greens: parsed.greens,
       failed: parsed.failed,
       hardMode: parsed.hardMode,
       weekId: weekIdForPuzzle(parsed.puzzle),
@@ -282,14 +283,12 @@ async function buildWeekImage(guild, opts = {}) {
   // leader(s) for the callout.
   let leader, finishedChamps = null;
   if (opts.finished) {
-    // Finished week: winner by the league rule (missed days penalized), matching
-    // computeStandings so the crown and the recorded result agree.
+    // Finished week: single winner via the tiebreaker chain (weekId seeds the
+    // final coin flip). Matches computeStandings so crown and record agree.
     const standings = computeStandings(scores, 7);
-    finishedChamps = winners(standings).map((s) => s.userId);
+    finishedChamps = winners(standings, weekId).map((s) => s.userId);
     const champTotal = standings.length ? standings[0].total : null;
-    leader = finishedChamps.length === 1
-      ? `👑 ${labelFor(finishedChamps[0])} wins the week — ${champTotal} pts`
-      : `👑 Co-champions — ${finishedChamps.map(labelFor).join(' & ')} at ${champTotal} pts each`;
+    leader = `👑 ${labelFor(finishedChamps[0])} wins the week — ${champTotal} pts`;
   } else {
     // Mid-week: only players who have played TODAY are eligible for the lead.
     // Someone who hasn't posted yet has an artificially low total, so including
@@ -740,7 +739,7 @@ async function announceLastWeek() {
     return;
   }
   const standings = computeStandings(scores, 7);
-  const champs = winners(standings).map((s) => s.userId); // canonical ids
+  const champs = winners(standings, weekId).map((s) => s.userId); // exactly one
   await db.recordWeekResult(
     weekId,
     standings.map(({ dist, ...s }) => s),
@@ -749,7 +748,7 @@ async function announceLastWeek() {
 
   // New champion crowned — reset the theme to defaults so last week's icon and
   // colors don't linger on the old champion's column. The new champion can then
-  // set their own via /champion. Icon defaults to the crown over champs[0].
+  // set their own via /champion. Icon defaults to the crown over the champion.
   await db.setTheme({
     colorA: themeLib.DEFAULT_THEME.colorA,
     colorB: themeLib.DEFAULT_THEME.colorB,
@@ -769,9 +768,8 @@ async function announceLastWeek() {
   }
 
   const { labelFor } = built;
-  const crownLine = champs.length === 1
-    ? `👑 **${labelFor(champs[0])}** is the Wordle champion for the week of ${weekId}! New week starts today — good luck! 🟩`
-    : `👑 Co-champions for the week of ${weekId}: ${champs.map(labelFor).join(' & ')}! New week starts today — good luck! 🟩`;
+  const crownLine =
+    `👑 **${labelFor(champs[0])}** is the Wordle champion for the week of ${weekId}! New week starts today — good luck! 🟩`;
 
   await channel.send({
     content: crownLine,
@@ -842,8 +840,9 @@ async function archiveWords() {
 async function announceSeasonChampion() {
   const endedYear = new Date(new Date().toLocaleString('en-US', { timeZone: TZ })).getFullYear() - 1;
 
-  // Final season tally = weekly wins during the ended year (incl. legacy carryover)
-  const counts = await db.weeklyWinCountsSince(`${endedYear}-01-01`);
+  // Final season tally = weekly wins during the ended year. Read the ended
+  // year's counts directly so the read-time auto-reset can't wipe them first.
+  const counts = await db.seasonTallyForYear(endedYear);
   const entries = Object.entries(counts).filter(([, n]) => n > 0);
   if (!entries.length) { console.log(`Season ${endedYear}: no weekly wins recorded, skipping.`); return; }
 
@@ -859,12 +858,14 @@ async function announceSeasonChampion() {
   for (const id of winnerIds) titles[id] = (titles[id] || 0) + 1;
   await db.setSeasonTitles(titles);
 
-  // New season starts at zero
+  // New season starts at zero (both the legacy carryover and the materialized map)
   await db.clearLegacyCurrentSeason();
+  await db.resetSeasonTally(endedYear + 1);
 
   const channel = await client.channels.fetch(process.env.ANNOUNCE_CHANNEL_ID);
-  const scores = await db.allScores(); // just for label fallback
-  const labelFor = makeLabelFor(scores, channel.guild);
+  // Label the winners without pulling the entire scores collection — the guild
+  // member cache and seed labels cover it; fall back to the id only if needed.
+  const labelFor = makeLabelFor([], channel.guild);
   const names = winnerIds.map(labelFor).join(' & ');
   const line = winnerIds.length === 1
     ? `🎆 **${names} is the ${endedYear} SEASON CHAMPION** with ${best} weekly wins! A new season begins today — good luck everyone. 🟩`

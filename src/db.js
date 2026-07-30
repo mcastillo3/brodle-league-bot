@@ -60,7 +60,9 @@ async function scoresForPlayer(userId) {
   return snap.docs.map((d) => d.data());
 }
 
-/** Persist a finished week's standings and winner(s). Idempotent by weekId. */
+/** Persist a finished week's standings and winner(s), and increment the
+ *  materialized win tallies. Guarded upstream by weekAlreadyAnnounced so the
+ *  bump happens exactly once per week. */
 async function recordWeekResult(weekId, standings, winnerIds) {
   await db.collection('weeks').doc(weekId).set({
     weekId,
@@ -68,6 +70,7 @@ async function recordWeekResult(weekId, standings, winnerIds) {
     winnerIds,
     announcedAt: admin.firestore.FieldValue.serverTimestamp(),
   });
+  await bumpWinTallies(winnerIds, weekId);
 }
 
 async function weekAlreadyAnnounced(weekId) {
@@ -81,28 +84,89 @@ async function legacyWins() {
   return doc.exists ? doc.data() : { alltime: {}, currentSeason: {} };
 }
 
-/** Weekly titles per userId: bot-era wins + spreadsheet-era recorded tallies. */
-async function weeklyWinCounts() {
-  const [snap, legacy] = await Promise.all([db.collection('weeks').get(), legacyWins()]);
-  const counts = { ...(legacy.alltime || {}) };
-  for (const doc of snap.docs) {
-    for (const id of doc.data().winnerIds || []) counts[id] = (counts[id] || 0) + 1;
+// ---------------------------------------------------------------------------
+// Win tallies — MATERIALIZED.
+//
+// Instead of scanning the whole `weeks` collection on every read (which grows
+// unbounded and costs one document read per week, per call), we keep a single
+// rolling document `meta/winTallies`:
+//   { alltime: {userId: n}, season: {userId: n}, seasonYear: 2026 }
+// - alltime seeds from legacyWins().alltime and increments each announced week.
+// - season seeds from legacyWins().currentSeason, increments each week, and
+//   resets when the calendar year rolls over (tracked by seasonYear).
+// Reads are now a single doc-get. Writes happen once per week at announcement.
+//
+// getWinTallies() is self-healing: if the doc doesn't exist yet (first run
+// after this upgrade), it builds it once from the legacy tallies + existing
+// weeks docs, writes it, and returns it. After that it's a pure single read.
+// ---------------------------------------------------------------------------
+
+const TALLY_REF = () => db.collection('meta').doc('winTallies');
+
+/** Build the tally doc from scratch (legacy + all weeks). Used for first-time seed. */
+async function rebuildWinTallies(seasonYear) {
+  const [weeksSnap, legacy] = await Promise.all([db.collection('weeks').get(), legacyWins()]);
+  const alltime = { ...(legacy.alltime || {}) };
+  const season = { ...(legacy.currentSeason || {}) };
+  const yearPrefix = `${seasonYear}-`;
+  for (const doc of weeksSnap.docs) {
+    const d = doc.data();
+    for (const id of d.winnerIds || []) {
+      alltime[id] = (alltime[id] || 0) + 1;
+      // Count toward the season only if this week falls in the season year.
+      if (typeof d.weekId === 'string' && d.weekId >= `${seasonYear}-01-01`) {
+        season[id] = (season[id] || 0) + 1;
+      }
+    }
   }
-  return counts;
+  const data = { alltime, season, seasonYear };
+  await TALLY_REF().set(data);
+  return data;
 }
 
-/** Weekly titles per userId for weeks on/after a given weekId (season = calendar year).
- *  Includes the spreadsheet's current-season tallies, since the running season
- *  continued from the sheet into the bot era. */
-async function weeklyWinCountsSince(minWeekId) {
-  const [snap, legacy] = await Promise.all([
-    db.collection('weeks').where('weekId', '>=', minWeekId).get(), legacyWins(),
-  ]);
-  const counts = { ...(legacy.currentSeason || {}) };
-  for (const doc of snap.docs) {
-    for (const id of doc.data().winnerIds || []) counts[id] = (counts[id] || 0) + 1;
+/** Read the materialized tallies, self-seeding on first use and on year rollover. */
+async function getWinTallies() {
+  const currentYear = new Date().getFullYear();
+  const doc = await TALLY_REF().get();
+  if (!doc.exists) {
+    return rebuildWinTallies(currentYear);
   }
-  return counts;
+  const data = doc.data();
+  // Calendar year rolled over since last write: reset the season map. (The
+  // season announcement also does this, but this guards reads that happen
+  // before the Jan-1 cron fires.)
+  if (data.seasonYear !== currentYear) {
+    data.season = {};
+    data.seasonYear = currentYear;
+    await TALLY_REF().set({ season: {}, seasonYear: currentYear }, { merge: true });
+  }
+  return data;
+}
+
+/** Increment the tallies for a newly-decided week's winner(s). Idempotent-safe
+ *  when called exactly once per week (guarded by weekAlreadyAnnounced upstream). */
+async function bumpWinTallies(winnerIds, weekId) {
+  const currentYear = new Date().getFullYear();
+  const tallies = await getWinTallies(); // ensures doc exists + season fresh
+  for (const id of winnerIds) {
+    tallies.alltime[id] = (tallies.alltime[id] || 0) + 1;
+    tallies.season[id] = (tallies.season[id] || 0) + 1;
+  }
+  tallies.seasonYear = currentYear;
+  await TALLY_REF().set(tallies);
+  return tallies;
+}
+
+/** All-time weekly-win counts per userId (single doc read). */
+async function weeklyWinCounts() {
+  return (await getWinTallies()).alltime;
+}
+
+/** Current-season weekly-win counts per userId (single doc read).
+ *  minWeekId is accepted for signature compatibility but no longer needed —
+ *  the season map is maintained incrementally. */
+async function weeklyWinCountsSince(_minWeekId) {
+  return (await getWinTallies()).season;
 }
 
 /** Current champion theme (colors + emoji + championId). Null if never set. */
@@ -136,6 +200,32 @@ async function setSeasonTitles(titles) {
 /** After a season rollover, zero the legacy current-season tally. */
 async function clearLegacyCurrentSeason() {
   await db.collection('meta').doc('legacyWins').set({ currentSeason: {} }, { merge: true });
+}
+
+/** Read the season tally for a SPECIFIC year directly from meta/winTallies,
+ *  WITHOUT triggering the read-time auto-reset. Used by the Jan-1 rollover to
+ *  grab the ended season's final counts before the new season zeroes them.
+ *  Falls back to rebuilding from weeks if the doc is missing. */
+async function seasonTallyForYear(year) {
+  const doc = await TALLY_REF().get();
+  if (doc.exists && doc.data().seasonYear === year) {
+    return { ...(doc.data().season || {}) };
+  }
+  // Doc missing or already advanced past `year`: reconstruct from source.
+  const [weeksSnap, legacy] = await Promise.all([db.collection('weeks').get(), legacyWins()]);
+  const season = { ...(legacy.currentSeason || {}) };
+  for (const wdoc of weeksSnap.docs) {
+    const d = wdoc.data();
+    if (typeof d.weekId === 'string' && d.weekId >= `${year}-01-01` && d.weekId < `${year + 1}-01-01`) {
+      for (const id of d.winnerIds || []) season[id] = (season[id] || 0) + 1;
+    }
+  }
+  return season;
+}
+
+/** Explicitly reset the materialized season map to a new (empty) season year. */
+async function resetSeasonTally(newYear) {
+  await TALLY_REF().set({ season: {}, seasonYear: newYear }, { merge: true });
 }
 
 /** Record a season result (idempotent by year). Returns false if already recorded. */
@@ -249,4 +339,5 @@ module.exports = {
   getSeasonTitles, setSeasonTitles, clearLegacyCurrentSeason, recordSeasonResult,
   findWord, scoresForPuzzle, countGames, countAces, saveWord, latestWordPuzzle,
   getLinks, setLink, removeLink, rekeyScores,
+  getWinTallies, rebuildWinTallies, seasonTallyForYear, resetSeasonTally,
 };
