@@ -21,45 +21,67 @@ function computeStandings(scores, puzzleCount = null) {
   for (const s of scores) {
     const u = (byUser[s.userId] ||= {
       userId: s.userId, username: s.username,
-      played: 0, rawTotal: 0, tieTotal: 0, fails: 0, dist: {},
+      played: 0, rawTotal: 0, yellows: 0, greens: 0, fails: 0, dist: {},
     });
     u.username = s.username; // keep freshest name
     u.played += 1;
-    u.rawTotal += Math.floor(s.score);   // whole guess count, for display
-    u.tieTotal += s.score;               // includes yellow-decimal, for ties
+    u.rawTotal += s.score;               // pure guess count (integers now)
+    u.yellows += s.yellows || 0;         // tiebreaker: fewer yellows wins
+    u.greens += s.greens || 0;           // tiebreaker: more greens wins
     if (s.failed) u.fails += 1;
-    const wholeScore = Math.floor(s.score);
-    u.dist[wholeScore] = (u.dist[wholeScore] || 0) + 1;
+    u.dist[s.score] = (u.dist[s.score] || 0) + 1;
   }
 
   const standings = Object.values(byUser).map((u) => {
     const missed = puzzleCount != null ? Math.max(0, puzzleCount - u.played) : 0;
     const total = u.rawTotal + (MISSED_SCORE > 0 ? missed * MISSED_SCORE : 0);
-    const tieBreak = u.tieTotal + (MISSED_SCORE > 0 ? missed * MISSED_SCORE : 0);
     const average = u.played ? +(u.rawTotal / u.played).toFixed(3) : null;
-    return { ...u, missed, total, tieBreak, average };
+    return { ...u, missed, total, average };
   });
 
-  // Weekly with penalty: sort by penalized total, ties broken by the yellow
-  // decimal (tieBreak). Otherwise: sort by average, then decimal.
+  // Sort: display metric, then FEWER yellows, then MORE greens.
   const usePenalty = puzzleCount != null && MISSED_SCORE > 0;
   standings.sort((a, b) =>
-    usePenalty ? a.total - b.total || a.tieBreak - b.tieBreak || a.rawTotal - b.rawTotal
-               : a.average - b.average || a.tieBreak - b.tieBreak || b.played - a.played);
+    usePenalty ? a.total - b.total || a.yellows - b.yellows || b.greens - a.greens || b.played - a.played
+               : a.average - b.average || a.yellows - b.yellows || b.greens - a.greens || b.played - a.played);
   return standings;
 }
 
-function winners(standings) {
+/**
+ * Deterministic single winner. Applies the tiebreaker chain:
+ *   1. display metric (weekly penalized total, or average) — pure guess counts
+ *   2. fewest yellow squares that week
+ *   3. most green squares that week
+ *   4. seeded coin flip (stable per weekId) — guarantees exactly one winner
+ * `weekId` seeds the flip so the result is stable every time it's computed.
+ */
+function winners(standings, weekId = '') {
   if (!standings.length) return [];
   const usePenalty = standings[0].missed !== undefined && parseInt(process.env.MISSED_SCORE || '7', 10) > 0;
-  // A true co-champion tie requires matching on BOTH the display metric AND the
-  // yellow tiebreaker. If decimals differ, there's a single winner.
   const primary = usePenalty ? 'total' : 'average';
-  const best = standings[0][primary];
-  const sameOnPrimary = standings.filter((s) => s[primary] === best);
-  if (sameOnPrimary.length <= 1) return sameOnPrimary;
-  const bestTie = Math.min(...sameOnPrimary.map((s) => s.tieBreak));
-  return sameOnPrimary.filter((s) => s.tieBreak === bestTie);
+
+  // Narrow by each tiebreaker in turn.
+  let pool = standings.filter((s) => s[primary] === standings[0][primary]);
+  if (pool.length > 1) {
+    const fewestYellows = Math.min(...pool.map((s) => s.yellows));
+    pool = pool.filter((s) => s.yellows === fewestYellows);
+  }
+  if (pool.length > 1) {
+    const mostGreens = Math.max(...pool.map((s) => s.greens));
+    pool = pool.filter((s) => s.greens === mostGreens);
+  }
+  if (pool.length > 1) {
+    // Seeded coin flip: hash weekId + each userId, pick the lowest hash.
+    // Deterministic, so the same champion is chosen every time it's recomputed.
+    const hash = (str) => {
+      let h = 2166136261;
+      for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return h >>> 0;
+    };
+    pool = [pool.reduce((best, s) =>
+      hash(weekId + ':' + s.userId) < hash(weekId + ':' + best.userId) ? s : best)];
+  }
+  return pool; // exactly one
 }
 
 function standingsEmbed(title, standings, { showTotal = true, footer = '' } = {}) {

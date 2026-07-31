@@ -247,25 +247,26 @@ async function buildWeekImage(guild, opts = {}) {
   // MISSED_SCORE (default 7) and counts as a day played. Today is excluded
   // until it's over — nobody is penalized for a day still in progress.
   const MISSED = parseInt(process.env.MISSED_SCORE || '7', 10);
-  // Two totals per player:
-  //   totals    — WHOLE numbers (guess counts), shown in pts/avg rows.
-  //   tieTotals — includes the yellow-square decimal, used ONLY to break ties.
-  const totals = {}, tieTotals = {}, played = {};
+  // Per player: whole-number point total (shown), plus yellow/green sums used
+  // ONLY to break ties. Scores are pure guess counts; yellows never inflate them.
+  const totals = {}, tieYellows = {}, tieGreens = {}, played = {};
   for (const id of order) {
-    let whole = 0, tie = 0, days = 0;
+    let whole = 0, yTot = 0, gTot = 0, days = 0;
     for (const pz of puzzles) {
       const s = byCell[`${pz}_${id}`];
       if (s) {                       // played it
-        whole += Math.floor(s.score);
-        tie += s.score;
+        whole += s.score;
+        yTot += s.yellows || 0;
+        gTot += s.greens || 0;
         days++;
       } else if (pz < nowPuzzle && MISSED > 0) {
-        whole += MISSED; tie += MISSED; days++;  // completed day they skipped
+        whole += MISSED; days++;     // completed day they skipped (no tiles)
       }
       // else: today, not played yet — no penalty until the day is over
     }
     totals[id] = whole;
-    tieTotals[id] = Math.round(tie * 10) / 10;
+    tieYellows[id] = yTot;
+    tieGreens[id] = gTot;
     played[id] = days;
   }
 
@@ -299,13 +300,16 @@ async function buildWeekImage(guild, opts = {}) {
       if (order.some((id) => byCell[`${pz}_${id}`])) { cutoff = pz; break; }
     }
     const contenders = order.filter((id) => byCell[`${cutoff}_${id}`]);
-    // Rank by whole total; if tied, the yellow-decimal (tieTotals) breaks it.
+    // Rank by total; ties broken by fewest yellows, then most greens.
     const bestWhole = Math.min(...contenders.map((id) => totals[id]));
-    const wholeTied = contenders.filter((id) => totals[id] === bestWhole);
-    let leaders = wholeTied;
-    if (wholeTied.length > 1) {
-      const bestTie = Math.min(...wholeTied.map((id) => tieTotals[id]));
-      leaders = wholeTied.filter((id) => tieTotals[id] === bestTie);
+    let leaders = contenders.filter((id) => totals[id] === bestWhole);
+    if (leaders.length > 1) {
+      const fewestY = Math.min(...leaders.map((id) => tieYellows[id]));
+      leaders = leaders.filter((id) => tieYellows[id] === fewestY);
+    }
+    if (leaders.length > 1) {
+      const mostG = Math.max(...leaders.map((id) => tieGreens[id]));
+      leaders = leaders.filter((id) => tieGreens[id] === mostG);
     }
     const bestDisp = bestWhole;
     const stale = cutoff !== nowPuzzle ? ' (thru yesterday)' : '';
@@ -877,9 +881,9 @@ async function announceSeasonChampion() {
 client.once(Events.ClientReady, (c) => {
   console.log(`Logged in as ${c.user.tag}`);
   reloadLinks(); // load live player links from Firestore
-  // Monday 4:00 AM in the league timezone. The Mon-Sun week ended at midnight;
+  // Monday 8:00 AM in the league timezone. The Mon-Sun week ended at midnight;
   // the 4-hour buffer lets night owls post Sunday's puzzle late.
-  cron.schedule('0 4 * * 1', () => {
+  cron.schedule('0 8 * * 1', () => {
     announceLastWeek().catch((err) => console.error('announce failed:', err));
   }, { timezone: TZ });
   // Daily standings post at 8:00 PM in the league timezone.
