@@ -111,9 +111,120 @@ const client = new Client({
 const WORDLE_CHANNEL_IDS = (process.env.WORDLE_CHANNEL_ID || '')
   .split(',').map((s) => s.trim()).filter(Boolean);
 
+// ---------- Coach chat (multi-turn, triggered by @mentioning the bot) --------
+// Per-user-per-channel conversation memory. Lost on restart — that's fine, a
+// fresh session just starts next time someone mentions the bot.
+const COACH_HISTORY_TURNS = 8;              // messages kept (4 back-and-forths)
+const COACH_SESSION_IDLE_MS = 15 * 60_000;  // new session after 15 min quiet
+// Per-user cooldown: after this many coach messages in the window, they wait.
+// Conservative by design — Groq's free tier is roughly 30 req/min and (for the
+// 70B model) as low as ~1,000 req/day shared across the WHOLE bot (roast,
+// fortune, coach). This keeps any one person's chat burst from eating the
+// day's budget. Tune via env vars if you upgrade tiers or see it's too tight.
+const COACH_COOLDOWN_MAX = parseInt(process.env.COACH_COOLDOWN_MAX || '8', 10);
+const COACH_COOLDOWN_WINDOW_MIN = parseInt(process.env.COACH_COOLDOWN_WINDOW_MIN || '10', 10);
+
+const coachSessions = new Map();   // key: `${channelId}:${userId}` -> {history, lastActive}
+const coachRateLimit = new Map();  // key: userId -> [timestamps]
+
+/** True if the user may send another coach message right now. */
+function coachCooldownOk(userId) {
+  const now = Date.now();
+  const windowMs = COACH_COOLDOWN_WINDOW_MIN * 60_000;
+  const hits = (coachRateLimit.get(userId) || []).filter((t) => now - t < windowMs);
+  coachRateLimit.set(userId, hits);
+  return hits.length < COACH_COOLDOWN_MAX;
+}
+function coachCooldownRecord(userId) {
+  const hits = coachRateLimit.get(userId) || [];
+  hits.push(Date.now());
+  coachRateLimit.set(userId, hits);
+}
+/** Minutes until the user's oldest hit falls out of the window. */
+function coachCooldownWaitMin(userId) {
+  const hits = coachRateLimit.get(userId) || [];
+  if (!hits.length) return 0;
+  const oldest = Math.min(...hits);
+  const freeAt = oldest + COACH_COOLDOWN_WINDOW_MIN * 60_000;
+  return Math.max(1, Math.ceil((freeAt - Date.now()) / 60_000));
+}
+
+/** Quick, real stats blurb for the coach — today, this week, lifetime. */
+async function coachStatsContext(cid, label) {
+  const scores = await db.scoresForPlayer(cid);
+  const stats = fun.playerStats(scores);
+  const nowPuzzle = currentPuzzleNumber(TZ);
+  const ctx = [`player: ${label}`];
+  const today = scores.find((s) => s.puzzle === nowPuzzle);
+  ctx.push(today
+    ? `today's score: ${today.failed ? 'FAILED (X/6)' : today.score + '/6'}`
+    : `today's score: not submitted yet`);
+  const weekId = weekIdForPuzzle(nowPuzzle);
+  const weekScores = scores.filter((s) => s.weekId === weekId);
+  if (weekScores.length) {
+    const wt = weekScores.reduce((a, s) => a + s.score, 0);
+    ctx.push(`this week: ${weekScores.length} played, total ${wt}, avg ${(wt / weekScores.length).toFixed(2)}`);
+  } else {
+    ctx.push('this week: no games yet');
+  }
+  if (stats.games) {
+    ctx.push(`lifetime: ${stats.games} games, ${stats.avg?.toFixed(2)} avg, ${stats.fails} fails, ${stats.aces} aces`);
+    const wd = fun.worstWeekday(stats);
+    if (wd) ctx.push(`worst weekday ever: ${wd.day} (${wd.avg.toFixed(2)})`);
+  } else {
+    ctx.push('lifetime: no games on record yet');
+  }
+  return ctx.join('\n');
+}
+
 // ---------- 1. Capture scores from the Wordle channel(s) ---------------------
 client.on(Events.MessageCreate, async (message) => {
   if (message.author.bot) return;
+
+  // --- Coach chat: triggered by @mentioning the bot, works in any channel. ---
+  if (message.mentions.has(client.user)) {
+    const stripped = message.content
+      .replace(new RegExp(`<@!?${client.user.id}>`, 'g'), '')
+      .trim();
+
+    if (!coachCooldownOk(message.author.id)) {
+      await message.reply(
+        `⏱️ Take a breather — let's pick this back up in ${coachCooldownWaitMin(message.author.id)} min.`);
+      return;
+    }
+    coachCooldownRecord(message.author.id);
+
+    const key = `${message.channelId}:${message.author.id}`;
+    const now = Date.now();
+    let session = coachSessions.get(key);
+    if (!session || now - session.lastActive > COACH_SESSION_IDLE_MS) {
+      session = { history: [], lastActive: now };
+    }
+
+    try {
+      await message.channel.sendTyping();
+      const cid = canonicalId(message.author.id);
+      const label = seededLabel(cid) || message.member?.displayName || message.author.username;
+      const statsContext = await coachStatsContext(cid, label);
+      const userMsg = stripped || "Hey coach, what's up?";
+
+      const reply = await ai.coachReply(statsContext, session.history, userMsg);
+      const text = reply || "My headset's cutting out — give me a minute and try again. 🎧";
+
+      session.history.push({ role: 'user', content: userMsg });
+      session.history.push({ role: 'assistant', content: text });
+      session.history = session.history.slice(-COACH_HISTORY_TURNS);
+      session.lastActive = now;
+      coachSessions.set(key, session);
+
+      await message.reply(text);
+    } catch (err) {
+      console.error('coach chat failed:', err);
+      await message.reply("Lost my whistle for a second — try that again? 🏃").catch(() => {});
+    }
+    return; // don't fall through to score parsing
+  }
+
   if (!WORDLE_CHANNEL_IDS.includes(message.channelId)) return;
 
   const parsed = parseWordleShare(message.content);
@@ -345,8 +456,8 @@ async function buildWeekImage(guild, opts = {}) {
     footerRows: [
       { label: 'pts', strong: true, values: Object.fromEntries(order.map((id) => [id, totals[id] ?? 0])) },
       { label: 'avg', values: Object.fromEntries(order.map((id) => [id, fmtAvg(id)])) },
-      { label: 'seas', values: seasonCounts },
-      { label: 'champ', values: seasonTitles },
+      { label: 'week', values: seasonCounts },
+      { label: 'medals', values: seasonTitles },
     ],
     leader,
     theme,
@@ -382,7 +493,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       const png = renderStatsTable({
         title: monthId,
-        subtitle: 'ranked by average',
+        subtitle: 'ranked by all-time wins',
         columns: [
           { key: 'G', header: 'G' },
           { key: 'pts', header: 'pts' },
@@ -405,6 +516,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
         db.allScores(), db.weeklyWinCounts(), db.weeklyWinCountsSince(`${year}-01-01`),
       ]);
       const standings = computeStandings(scores, null);
+      // Rank by all-time weekly wins (descending), not average. Ties broken
+      // by average so two players with equal wins still have a sensible order.
+      standings.sort((a, b) =>
+        (winCounts[b.userId] ?? 0) - (winCounts[a.userId] ?? 0) || a.average - b.average);
       const labelFor = makeInitialsFor(interaction, scores);
       if (!standings.length) {
         await interaction.editReply({ content: '🏆 **All-time** — no scores yet.' });
@@ -412,7 +527,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       const png = renderStatsTable({
         title: 'All-time',
-        subtitle: 'ranked by avg · X = unsolved (pre-bot totals include skips)',
+        subtitle: 'ranked by all-time wins · X = unsolved (pre-bot totals include skips)',
         columns: [
           { key: 'G', header: 'G' },
           { key: 'pts', header: 'pts' },
@@ -643,6 +758,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         '`/word <word>` — look up a past word and how everyone scored on it',
         '`/roast [user]` — a statistically accurate burn',
         '`/fortune` — your Wordle fortune for today',
+        `@mention me (e.g. @${client.user?.username || 'the bot'}) to chat with Coach — tough-love Wordle advice, knows your real stats`,
         '`/colors` — list color names for the champion theme',
         '`/emojis` — list champion emoji names',
         '`/champion colors <c1> <c2>` — *(champion only)* set the two alternating week colors',
@@ -881,9 +997,9 @@ async function announceSeasonChampion() {
 client.once(Events.ClientReady, (c) => {
   console.log(`Logged in as ${c.user.tag}`);
   reloadLinks(); // load live player links from Firestore
-  // Monday 8:00 AM in the league timezone. The Mon-Sun week ended at midnight;
+  // Monday 4:00 AM in the league timezone. The Mon-Sun week ended at midnight;
   // the 4-hour buffer lets night owls post Sunday's puzzle late.
-  cron.schedule('0 8 * * 1', () => {
+  cron.schedule('0 4 * * 1', () => {
     announceLastWeek().catch((err) => console.error('announce failed:', err));
   }, { timezone: TZ });
   // Daily standings post at 8:00 PM in the league timezone.
