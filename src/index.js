@@ -488,8 +488,8 @@ async function buildWeekImage(guild, opts = {}) {
     footerRows: [
       { label: 'pts', strong: true, values: Object.fromEntries(order.map((id) => [id, totals[id] ?? 0])) },
       { label: 'avg', values: Object.fromEntries(order.map((id) => [id, fmtAvg(id)])) },
-      { label: 'seas', values: seasonCounts },
-      { label: 'champ', values: seasonTitles },
+      { label: 'week', values: seasonCounts },
+      { label: 'titles', values: seasonTitles },
     ],
     leader,
     theme,
@@ -559,20 +559,20 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       const png = renderStatsTable({
         title: 'All-time',
-        subtitle: 'ranked by all-time wins · X = unsolved (pre-bot totals include skips)',
+        subtitle: 'ranked by all-time wins',
         columns: [
           { key: 'G', header: 'G' },
           { key: 'pts', header: 'pts' },
           { key: 'avg', header: 'avg' },
-          { key: 'X', header: 'X' },
-          { key: 'seas', header: 'seas' },
+          { key: 'champ', header: 'titles' },
+          { key: 'seas', header: 'week' },
           { key: 'all', header: 'all' },
         ],
         rows: standings.map((s, i) => ({
           label: labelFor(s.userId),
           highlight: i === 0,
           cells: {
-            G: s.played, pts: s.rawTotal, avg: s.average?.toFixed(2) ?? '·', X: s.fails,
+            G: s.played, pts: s.rawTotal, avg: s.average?.toFixed(2) ?? '·', champ: titles[s.userID] ?? 0,
             seas: seasonCounts[s.userId] ?? 0, all: winCounts[s.userId] ?? 0,
           },
         })),
