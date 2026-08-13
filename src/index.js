@@ -150,11 +150,11 @@ function coachCooldownWaitMin(userId) {
 }
 
 /** Quick, real stats blurb for the coach — today, this week, lifetime. */
-async function coachStatsContext(cid, label) {
+async function coachStatsContext(cid, label, role) {
   const scores = await db.scoresForPlayer(cid);
   const stats = fun.playerStats(scores);
   const nowPuzzle = currentPuzzleNumber(TZ);
-  const ctx = [`player: ${label}`];
+  const ctx = [`player: ${label} (${role})`];
   const today = scores.find((s) => s.puzzle === nowPuzzle);
   ctx.push(today
     ? `today's score: ${today.failed ? 'FAILED (X/6)' : today.score + '/6'}`
@@ -175,6 +175,28 @@ async function coachStatsContext(cid, label) {
     ctx.push('lifetime: no games on record yet');
   }
   return ctx.join('\n');
+}
+
+/** Every known name/label -> canonical id, so the coach can find a player
+ *  someone names in conversation (full name, initials, or /link label). */
+function nameIndex() {
+  const idx = {};
+  for (const [cid, name] of Object.entries(NAMES)) idx[name.toLowerCase()] = cid;
+  for (const [cid, label] of Object.entries(LABELS_SEED)) idx[label.toLowerCase()] = cid;
+  for (const link of Object.values(LINKS)) idx[link.label.toLowerCase()] = link.canonicalId;
+  return idx;
+}
+
+/** Canonical ids of any known players named in free text (word-boundary match). */
+function findMentionedPlayers(text) {
+  const idx = nameIndex();
+  const found = new Set();
+  for (const [name, cid] of Object.entries(idx)) {
+    if (!name) continue;
+    const re = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    if (re.test(text)) found.add(cid);
+  }
+  return [...found];
 }
 
 // ---------- 1. Capture scores from the Wordle channel(s) ---------------------
@@ -205,8 +227,18 @@ client.on(Events.MessageCreate, async (message) => {
       await message.channel.sendTyping();
       const cid = canonicalId(message.author.id);
       const label = seededLabel(cid) || message.member?.displayName || message.author.username;
-      const statsContext = await coachStatsContext(cid, label);
       const userMsg = stripped || "Hey coach, what's up?";
+
+      // Include stats for the asker, plus anyone else they named — so a
+      // question about a teammate gets real data instead of a forced
+      // redirect back to the asker.
+      const otherIds = findMentionedPlayers(userMsg).filter((id) => id !== cid);
+      const contexts = [await coachStatsContext(cid, label, 'the person talking to you')];
+      for (const otherId of otherIds.slice(0, 3)) {
+        const otherLabel = seededLabel(otherId) || otherId;
+        contexts.push(await coachStatsContext(otherId, otherLabel, 'another league member, being asked about'));
+      }
+      const statsContext = contexts.join('\n\n---\n\n');
 
       const reply = await ai.coachReply(statsContext, session.history, userMsg);
       const text = reply || "My headset's cutting out — give me a minute and try again. 🎧";
@@ -456,8 +488,8 @@ async function buildWeekImage(guild, opts = {}) {
     footerRows: [
       { label: 'pts', strong: true, values: Object.fromEntries(order.map((id) => [id, totals[id] ?? 0])) },
       { label: 'avg', values: Object.fromEntries(order.map((id) => [id, fmtAvg(id)])) },
-      { label: 'week', values: seasonCounts },
-      { label: 'medals', values: seasonTitles },
+      { label: 'seas', values: seasonCounts },
+      { label: 'champ', values: seasonTitles },
     ],
     leader,
     theme,
@@ -493,7 +525,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
       const png = renderStatsTable({
         title: monthId,
-        subtitle: 'ranked by all-time wins',
+        subtitle: 'ranked by average',
         columns: [
           { key: 'G', header: 'G' },
           { key: 'pts', header: 'pts' },
