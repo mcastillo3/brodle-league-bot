@@ -226,16 +226,17 @@ client.on(Events.MessageCreate, async (message) => {
     try {
       await message.channel.sendTyping();
       const cid = canonicalId(message.author.id);
-      const label = seededLabel(cid) || message.member?.displayName || message.author.username;
+      const label = displayName(cid);
       const userMsg = stripped || "Hey coach, what's up?";
 
       // Include stats for the asker, plus anyone else they named — so a
       // question about a teammate gets real data instead of a forced
-      // redirect back to the asker.
+      // redirect back to the asker. Use full names (not initials) so the
+      // model never has to guess whether "Jeff" and "JG" are the same person.
       const otherIds = findMentionedPlayers(userMsg).filter((id) => id !== cid);
       const contexts = [await coachStatsContext(cid, label, 'the person talking to you')];
       for (const otherId of otherIds.slice(0, 3)) {
-        const otherLabel = seededLabel(otherId) || otherId;
+        const otherLabel = displayName(otherId);
         contexts.push(await coachStatsContext(otherId, otherLabel, 'another league member, being asked about'));
       }
       const statsContext = contexts.join('\n\n---\n\n');
@@ -488,8 +489,8 @@ async function buildWeekImage(guild, opts = {}) {
     footerRows: [
       { label: 'pts', strong: true, values: Object.fromEntries(order.map((id) => [id, totals[id] ?? 0])) },
       { label: 'avg', values: Object.fromEntries(order.map((id) => [id, fmtAvg(id)])) },
-      { label: 'week', values: seasonCounts },
-      { label: 'titles', values: seasonTitles },
+      { label: 'seas', values: seasonCounts },
+      { label: 'champ', values: seasonTitles },
     ],
     leader,
     theme,
@@ -544,9 +545,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
     } else if (interaction.commandName === 'alltime') {
       const year = String(new Date().getFullYear());
-      const [scores, winCounts, seasonCounts] = await Promise.all([
+      const [scores, winCounts, seasonCounts, seasonTitles] = await Promise.all([
         db.allScores(), db.weeklyWinCounts(), db.weeklyWinCountsSince(`${year}-01-01`),
+        db.getSeasonTitles(),
       ]);
+      const titles = seasonTitles ?? SEASON_TITLES_SEED;
       const standings = computeStandings(scores, null);
       // Rank by all-time weekly wins (descending), not average. Ties broken
       // by average so two players with equal wins still have a sensible order.
@@ -564,15 +567,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
           { key: 'G', header: 'G' },
           { key: 'pts', header: 'pts' },
           { key: 'avg', header: 'avg' },
-          { key: 'champ', header: 'titles' },
-          { key: 'seas', header: 'week' },
+          { key: 'champ', header: 'champ' },
+          { key: 'seas', header: 'seas' },
           { key: 'all', header: 'all' },
         ],
         rows: standings.map((s, i) => ({
           label: labelFor(s.userId),
           highlight: i === 0,
           cells: {
-            G: s.played, pts: s.rawTotal, avg: s.average?.toFixed(2) ?? '·', champ: titles[s.userID] ?? 0,
+            G: s.played, pts: s.rawTotal, avg: s.average?.toFixed(2) ?? '·', champ: titles[s.userId] ?? 0,
             seas: seasonCounts[s.userId] ?? 0, all: winCounts[s.userId] ?? 0,
           },
         })),
