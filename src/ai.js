@@ -6,13 +6,7 @@
  *
  *   AI_API_KEY=...            (required to enable; without it, nothing happens)
  *   AI_BASE_URL=...           (default: Groq)
- *   AI_MODEL=...              (default: llama-3.3-70b-versatile)
- *
- * Known-good free options (no credit card):
- *   Groq    https://api.groq.com/openai/v1        llama-3.3-70b-versatile
- *   Gemini  https://generativelanguage.googleapis.com/v1beta/openai
- *                                                 gemini-2.5-flash
- *   Cerebras https://api.cerebras.ai/v1           llama-3.3-70b
+ *   AI_MODEL=...              (default: openai/gpt-oss-120b)
  *
  * EVERY function here returns null on any failure (no key, rate limit, timeout,
  * bad response). Callers fall back to the hardcoded lines in fun.js, so the bot
@@ -22,7 +16,7 @@
 const fun = require('./fun');
 
 const BASE_URL = process.env.AI_BASE_URL || 'https://api.groq.com/openai/v1';
-const MODEL = process.env.AI_MODEL || 'llama-3.3-70b-versatile';
+const MODEL = process.env.AI_MODEL || 'openai/gpt-oss-120b';
 const API_KEY = process.env.AI_API_KEY;
 const TIMEOUT_MS = 8000;
 
