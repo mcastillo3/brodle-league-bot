@@ -1032,9 +1032,9 @@ async function announceSeasonChampion() {
 client.once(Events.ClientReady, (c) => {
   console.log(`Logged in as ${c.user.tag}`);
   reloadLinks(); // load live player links from Firestore
-  // Monday 4:00 AM in the league timezone. The Mon-Sun week ended at midnight;
+  // Monday 8:00 AM in the league timezone. The Mon-Sun week ended at midnight;
   // the 4-hour buffer lets night owls post Sunday's puzzle late.
-  cron.schedule('0 4 * * 1', () => {
+  cron.schedule('0 8 * * 1', () => {
     announceLastWeek().catch((err) => console.error('announce failed:', err));
   }, { timezone: TZ });
   // Daily standings post at 8:00 PM in the league timezone.
