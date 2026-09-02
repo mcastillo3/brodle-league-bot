@@ -37,8 +37,22 @@ function parseWordleShare(content) {
 
   const failed = match[2].toLowerCase() === 'x';
   const base = failed ? FAIL_SCORE : parseInt(match[2], 10);
-  const yellows = countYellows(content);
-  const greens = countGreens(content);
+  let yellows = countYellows(content);
+  let greens = countGreens(content);
+
+  // Sanity cap: a real grid has at most 5 tiles per guess row, and the number
+  // of rows is bounded by the declared result (failed = 6 rows max, solved in
+  // N = N rows). If the counted yellow+green tiles exceed what's physically
+  // possible, the "grid" isn't trustworthy (e.g. extra emoji tacked onto a
+  // real result to inflate the tiebreaker) — drop the tile data rather than
+  // reject the whole score, since the guess count itself may still be genuine.
+  const declaredRows = failed ? 6 : base;
+  const maxTiles = declaredRows * 5;
+  if (yellows + greens > maxTiles) {
+    yellows = 0;
+    greens = 0;
+  }
+
   return {
     puzzle,
     score: base,       // pure guess count (or FAIL_SCORE) — yellows are NOT folded in

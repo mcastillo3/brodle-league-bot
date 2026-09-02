@@ -263,6 +263,16 @@ client.on(Events.MessageCreate, async (message) => {
   const parsed = parseWordleShare(message.content);
   if (!parsed) return;
 
+  // Only today's puzzle is accepted — no early submissions (impossible from a
+  // real NYT share, only via fabrication) and no late/backfilled ones either
+  // (even a day off). This closes the pre-planted-fake-score exploit and
+  // prevents injecting old history after the fact.
+  const todaysPuzzle = currentPuzzleNumber(TZ);
+  if (parsed.puzzle !== todaysPuzzle) {
+    await message.react('📅').catch(() => {});
+    return;
+  }
+
   try {
     const result = await db.saveScore({
       userId: canonicalId(message.author.id),
