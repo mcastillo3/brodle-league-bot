@@ -277,7 +277,8 @@ client.on(Events.MessageCreate, async (message) => {
       weekId: weekIdForPuzzle(parsed.puzzle),
       monthId: monthIdForPuzzle(parsed.puzzle),
     });
-    // ✅ new score, 🔁 repost/correction — so players know it registered
+    // ✅ first score for this puzzle (saved) — 🔁 already have one (rejected,
+    // NOT overwritten, so a resubmitted score can never replace the original)
     await message.react(result === 'new' ? '✅' : '🔁');
 
     // ---- Milestone watch (only on brand-new scores) ----
@@ -1032,9 +1033,9 @@ async function announceSeasonChampion() {
 client.once(Events.ClientReady, (c) => {
   console.log(`Logged in as ${c.user.tag}`);
   reloadLinks(); // load live player links from Firestore
-  // Monday 8:00 AM in the league timezone. The Mon-Sun week ended at midnight;
+  // Monday 7:00 AM in the league timezone. The Mon-Sun week ended at midnight;
   // the 4-hour buffer lets night owls post Sunday's puzzle late.
-  cron.schedule('0 8 * * 1', () => {
+  cron.schedule('0 7 * * 1', () => {
     announceLastWeek().catch((err) => console.error('announce failed:', err));
   }, { timezone: TZ });
   // Daily standings post at 8:00 PM in the league timezone.
@@ -1051,7 +1052,7 @@ client.once(Events.ClientReady, (c) => {
   }, { timezone: TZ });
   // Also catch up on startup, so redeploys/downtime never leave gaps.
   archiveWords().catch((err) => console.error('startup word catch-up failed:', err));
-  console.log(`Scheduled: Mon 4 AM weekly announce, daily 8 PM standings, daily 1 AM word archive, Jan 1 season rollover (${TZ}).`);
+  console.log(`Scheduled: Mon 7 AM weekly announce, daily 8 PM standings, daily 1 AM word archive, Jan 1 season rollover (${TZ}).`);
 });
 
 client.login(process.env.DISCORD_TOKEN);

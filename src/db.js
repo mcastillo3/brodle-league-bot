@@ -30,14 +30,24 @@ admin.initializeApp({ credential: admin.credential.cert(loadCredential()) });
 const db = admin.firestore();
 
 /** Save (or overwrite) one player's score for one puzzle. Returns 'new' | 'updated'. */
-async function saveScore({ userId, username, puzzle, score, failed, hardMode, weekId, monthId }) {
+/**
+ * Save a score for {puzzle}_{userId} — but ONLY if one doesn't already exist.
+ * The first submission for a puzzle is final: once a player has a recorded
+ * score, later posts (accidental reposts, or an attempt to overwrite a real
+ * score with a fabricated better one) are rejected outright, not merged or
+ * replaced. Returns 'new' if this was the first save, or 'duplicate' if a
+ * score already existed (in which case NOTHING was written).
+ */
+async function saveScore({ userId, username, puzzle, score, failed, hardMode, weekId, monthId, yellows, greens, baseScore }) {
   const ref = db.collection('scores').doc(`${puzzle}_${userId}`);
   const existing = await ref.get();
+  if (existing.exists) return 'duplicate'; // first score stands; do not touch it
   await ref.set({
     userId, username, puzzle, score, failed, hardMode, weekId, monthId,
+    yellows, greens, baseScore,
     postedAt: admin.firestore.FieldValue.serverTimestamp(),
   });
-  return existing.exists ? 'updated' : 'new';
+  return 'new';
 }
 
 async function scoresForWeek(weekId) {
