@@ -36,6 +36,12 @@ const SEASON_TITLES_SEED = {
 };
 
 const TZ = process.env.TIMEZONE || 'America/Chicago';
+// The most-behind timezone among your players (e.g. your Mountain-time
+// player). Used ONLY to widen the same-day puzzle check below — a player
+// whose day hasn't rolled over yet is still legitimately on "yesterday's"
+// puzzle by TZ's clock. Self-adjusting: it's only ever today's puzzle in this
+// zone, or the same as TZ's, so it can't be used to backfill old puzzles.
+const TRAILING_TZ = process.env.TRAILING_TZ || 'America/Denver';
 
 // Identity map: real Discord user id -> canonical player id (their legacy_XX).
 // When a mapped player posts a live score, it saves under their legacy id so it
@@ -263,12 +269,15 @@ client.on(Events.MessageCreate, async (message) => {
   const parsed = parseWordleShare(message.content);
   if (!parsed) return;
 
-  // Only today's puzzle is accepted — no early submissions (impossible from a
-  // real NYT share, only via fabrication) and no late/backfilled ones either
-  // (even a day off). This closes the pre-planted-fake-score exploit and
-  // prevents injecting old history after the fact.
+  // Only today's puzzle is accepted — but "today" allows for the one player
+  // whose day hasn't rolled over yet by TZ's clock (TRAILING_TZ). This still
+  // blocks fabricated future puzzles and arbitrary backfilling (only ever
+  // matches TZ's current puzzle or TRAILING_TZ's current puzzle — never any
+  // older number) while fixing the case where a Central-midnight rollover
+  // rejects a genuinely-on-time Mountain-time post.
   const todaysPuzzle = currentPuzzleNumber(TZ);
-  if (parsed.puzzle !== todaysPuzzle) {
+  const trailingPuzzle = currentPuzzleNumber(TRAILING_TZ);
+  if (parsed.puzzle !== todaysPuzzle && parsed.puzzle !== trailingPuzzle) {
     await message.react('📅').catch(() => {});
     return;
   }
@@ -812,7 +821,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         '`/link set <member> <label>` — *(admin)* map a member to a player',
         '`/help` — this message',
         '',
-        'Each Monday at 4 AM I crown the previous week\'s winner (lowest total). The champion gets to theme the `/week` table until someone dethrones them. 👑',
+        'Each Monday at 7 AM I crown the previous week\'s winner (lowest total). The champion gets to theme the `/week` table until someone dethrones them. 👑',
       ].join('\n');
       await interaction.editReply(help);
 
@@ -1044,7 +1053,9 @@ client.once(Events.ClientReady, (c) => {
   console.log(`Logged in as ${c.user.tag}`);
   reloadLinks(); // load live player links from Firestore
   // Monday 7:00 AM in the league timezone. The Mon-Sun week ended at midnight;
-  // the 4-hour buffer lets night owls post Sunday's puzzle late.
+  // this buffer lets night owls (and the trailing-timezone player) post
+  // Sunday's puzzle late, and TRAILING_TZ already handles the timezone edge
+  // case independent of this buffer's size.
   cron.schedule('0 7 * * 1', () => {
     announceLastWeek().catch((err) => console.error('announce failed:', err));
   }, { timezone: TZ });
