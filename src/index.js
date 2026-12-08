@@ -895,7 +895,10 @@ function puzzlesElapsedThisWeek(nowPuzzle) {
 // ---------- 3. Monday 4:00 AM weekly announcement ------------------------------
 async function announceLastWeek() {
   // Last week = the week containing yesterday's (Sunday's) puzzle.
-  const lastWeekPuzzle = currentPuzzleNumber(TZ) - 1;
+  // unless a specific weekId (the Monday's date) was passed in.
+  const lastWeekPuzzle = forcedWeekId
+    ? Math.round((Date.parse(forcedWeekId) - Date.UTC(2021, 5, 19)) / 86_400_000) + 6
+    : currentPuzzleNumber(TZ) - 1;
   const weekId = weekIdForPuzzle(lastWeekPuzzle);
 
   if (await db.weekAlreadyAnnounced(weekId)) {
@@ -1005,6 +1008,11 @@ async function archiveWords() {
       break; // stop on failure; next run resumes from the same spot
     }
   }
+}
+
+if (process.env.ANNOUNCE_WEEK_ID) {
+  announceLastWeek(process.env.ANNOUNCE_WEEK_ID)
+    .catch((err) => console.error('manual announce failed:', err));
 }
 
 /**
