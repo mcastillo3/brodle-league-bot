@@ -1002,12 +1002,14 @@ async function archiveWords() {
   }
 }
 
-if (process.env.ANNOUNCE_WEEK_ID) {
-  setTimeout(() => {
-    announceLastWeek(process.env.ANNOUNCE_WEEK_ID)
-      .catch((err) => console.error('manual announce failed:', err));
-  }, 15_000);
-}
+  archiveWords().catch((err) => console.error('startup word catch-up failed:', err));
+
+  if (process.env.ANNOUNCE_WEEK_ID) {
+    setTimeout(() => {
+      announceLastWeek(process.env.ANNOUNCE_WEEK_ID)
+        .catch((err) => console.error('manual announce failed:', err));
+    }, 15_000);
+  }
 
 /**
  * January 1st: crown the season champion (most weekly wins in the ended year),
