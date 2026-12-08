@@ -893,48 +893,40 @@ function puzzlesElapsedThisWeek(nowPuzzle) {
 }
 
 // ---------- 3. Monday 4:00 AM weekly announcement ------------------------------
-async function announceLastWeek() {
-  // Last week = the week containing yesterday's (Sunday's) puzzle.
-  // unless a specific weekId (the Monday's date) was passed in.
+async function announceLastWeek(forcedWeekId = null) {
   const lastWeekPuzzle = forcedWeekId
     ? Math.round((Date.parse(forcedWeekId) - Date.UTC(2021, 5, 19)) / 86_400_000) + 6
     : currentPuzzleNumber(TZ) - 1;
   const weekId = weekIdForPuzzle(lastWeekPuzzle);
 
-  if (await db.weekAlreadyAnnounced(weekId)) {
+  const alreadyDone = await db.weekAlreadyAnnounced(weekId);
+  if (alreadyDone && !forcedWeekId) {
     console.log(`Week ${weekId} already announced, skipping.`);
     return;
   }
 
   const channel = await client.channels.fetch(process.env.ANNOUNCE_CHANNEL_ID);
+  if (!channel) throw new Error('Announce channel not found (check ANNOUNCE_CHANNEL_ID / bot access)');
 
-  // Determine the winner(s) and RECORD the result FIRST, so the season (`seas`)
-  // row in the image below reflects the win we're announcing. (Recording after
-  // building the image left seas one week behind.)
   const scores = await db.scoresForWeek(weekId);
   if (!scores.length) {
     await channel.send(`No Wordle scores recorded for the week of ${weekId}. Sad week. 😔`);
     return;
   }
   const standings = computeStandings(scores, 7);
-  const champs = winners(standings, weekId).map((s) => s.userId); // exactly one
-  await db.recordWeekResult(
-    weekId,
-    standings.map(({ dist, ...s }) => s),
-    champs,
-  );
+  const champs = winners(standings, weekId).map((s) => s.userId);
 
-  // New champion crowned — reset the theme to defaults so last week's icon and
-  // colors don't linger on the old champion's column. The new champion can then
-  // set their own via /champion. Icon defaults to the crown over the champion.
-  await db.setTheme({
-    colorA: themeLib.DEFAULT_THEME.colorA,
-    colorB: themeLib.DEFAULT_THEME.colorB,
-    emoji: themeLib.DEFAULT_THEME.emoji,
-    championId: champs[0] || null,
-  });
+  // Only record the result and reset the theme the first time.
+  if (!alreadyDone) {
+    await db.recordWeekResult(weekId, standings.map(({ dist, ...s }) => s), champs);
+    await db.setTheme({
+      colorA: themeLib.DEFAULT_THEME.colorA,
+      colorB: themeLib.DEFAULT_THEME.colorB,
+      emoji: themeLib.DEFAULT_THEME.emoji,
+      championId: champs[0] || null,
+    });
+  }
 
-  // Now build the final-standings image — seas now includes this week's win.
   const built = await buildWeekImage(channel.guild, {
     refPuzzle: lastWeekPuzzle,
     finished: true,
@@ -1011,8 +1003,10 @@ async function archiveWords() {
 }
 
 if (process.env.ANNOUNCE_WEEK_ID) {
-  announceLastWeek(process.env.ANNOUNCE_WEEK_ID)
-    .catch((err) => console.error('manual announce failed:', err));
+  setTimeout(() => {
+    announceLastWeek(process.env.ANNOUNCE_WEEK_ID)
+      .catch((err) => console.error('manual announce failed:', err));
+  }, 15_000);
 }
 
 /**
